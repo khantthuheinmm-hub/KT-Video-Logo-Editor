@@ -45,7 +45,7 @@ Run on Windows with JDK 17 and an internet connection for the first packaging bu
 .\gradlew.bat :desktopApp:packageExe
 ```
 
-The installer is written under `desktopApp/build/compose/binaries/main/exe/`. During setup, users can choose whether to create desktop and Start menu shortcuts. The app creates its persistent `FFmpeg\bin` folder on first launch.
+After the build, the installer is also copied to the repository's top-level `KT Video Logo Editor Installer.exe` file for easy access. The original build output remains under `desktopApp/build/compose/binaries/main/exe/`. During setup, users can choose whether to create desktop and Start menu shortcuts. The app creates its persistent `FFmpeg\bin` folder on first launch.
 
 ## Encoding notes
 

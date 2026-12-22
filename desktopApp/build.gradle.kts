@@ -90,6 +90,26 @@ val prepareBundledFfmpeg by tasks.registering(Copy::class) {
     into(bundledFfmpegResources)
 }
 
+val copyWindowsInstaller by tasks.registering {
+    val installer = layout.buildDirectory.file(
+        "compose/binaries/main/exe/KT Video Logo Editor-1.0.0.exe"
+    )
+    val easyToFindInstaller = rootProject.layout.projectDirectory.file(
+        "KT Video Logo Editor Installer.exe"
+    )
+    inputs.file(installer)
+    outputs.file(easyToFindInstaller)
+    doLast {
+        val source = installer.get().asFile
+        check(source.isFile) { "Windows installer was not created: ${source.absolutePath}" }
+        Files.copy(
+            source.toPath(),
+            easyToFindInstaller.asFile.toPath(),
+            StandardCopyOption.REPLACE_EXISTING
+        )
+    }
+}
+
 sourceSets.main {
     resources.srcDir(bundledFfmpegResources)
 }
@@ -146,6 +166,9 @@ tasks.withType<AbstractJvmToolOperationTask>().configureEach {
 }
 
 tasks.configureEach {
+    if (name == "packageExe") {
+        finalizedBy(copyWindowsInstaller)
+    }
     if (name == "prepareAppResources" ||
         name == "createDistributable" ||
         name == "packageExe" ||
