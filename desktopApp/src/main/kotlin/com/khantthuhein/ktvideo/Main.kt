@@ -115,7 +115,6 @@ private fun EditorWindow() {
     var introOutroPreview by remember { mutableStateOf<ImageBitmap?>(null) }
     var introOutroPosition by remember { mutableStateOf("Off") }
     var introOutroDuration by remember { mutableIntStateOf(5) }
-    var ffmpegPath by remember { mutableStateOf("") }
     var outputFolder by remember { mutableStateOf(preferredOutputFolder().absolutePath) }
     var logoEnabled by remember { mutableStateOf(false) }
     var logoPosition by remember { mutableStateOf("Top right") }
@@ -587,33 +586,15 @@ private fun EditorWindow() {
                     fontSize = 11.sp
                 )
                 Spacer(Modifier.height(4.dp))
-                OutlinedTextField(
-                    value = ffmpegPath,
-                    onValueChange = { ffmpegPath = it },
-                    label = { Text("FFmpeg path (blank uses bundled FFmpeg 9.1)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isExporting,
-                    singleLine = true
+                Text(
+                    when {
+                        isPreparingFfmpeg -> "Preparing included FFmpeg on first launch…"
+                        ffmpegSetupError != null -> "FFmpeg setup failed: $ffmpegSetupError"
+                        else -> "FFmpeg 9.1 is included and ready."
+                    },
+                    color = if (ffmpegSetupError == null) TextMuted else Error,
+                    fontSize = 11.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            chooseFiles(multiple = false, extensions = arrayOf("exe"))
-                                ?.firstOrNull()?.let { ffmpegPath = it.absolutePath }
-                        },
-                        enabled = !isExporting
-                    ) { Text("Browse…") }
-                    Text(
-                        when {
-                            isPreparingFfmpeg -> "Preparing included FFmpeg on first launch…"
-                            ffmpegSetupError != null -> "FFmpeg setup failed: $ffmpegSetupError"
-                            else -> "Included FFmpeg is stored in %LOCALAPPDATA%\\KT Video Logo Editor\\FFmpeg\\bin."
-                        },
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f).align(Alignment.CenterVertically)
-                    )
-                }
             }
 
             Button(
@@ -626,7 +607,7 @@ private fun EditorWindow() {
                     itemResults = emptyMap()
                     val options = exportOptions()
                     scope.launch {
-                        val exporter = FfmpegExporter(ffmpegPath)
+                        val exporter = FfmpegExporter("")
                         try {
                             withContext(Dispatchers.IO) { exporter.resolveExecutable() }
                             val output = File(outputFolder)
@@ -699,7 +680,7 @@ private fun EditorWindow() {
                     }
                 },
                 enabled = videos.isNotEmpty() && !isExporting &&
-                    (!isPreparingFfmpeg || ffmpegPath.isNotBlank()) &&
+                    !isPreparingFfmpeg &&
                     (!logoEnabled || logo != null) &&
                     (!tickerEnabled || tickerText.isNotBlank()) &&
                     (!watermarkEnabled || watermarkText.isNotBlank()),

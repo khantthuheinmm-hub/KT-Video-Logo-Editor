@@ -95,7 +95,7 @@ val copyWindowsInstaller by tasks.registering {
         "compose/binaries/main/exe/KT Video Logo Editor-1.0.0.exe"
     )
     val easyToFindInstaller = rootProject.layout.projectDirectory.file(
-        "KT Video Logo Editor Installer.exe"
+        "KT Video Logo Editor Installer (Updated).exe"
     )
     inputs.file(installer)
     outputs.file(easyToFindInstaller)

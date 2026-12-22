@@ -23,7 +23,7 @@ A Windows desktop video editor for applying brand treatments to local videos in 
 - Windows 10/11, 64-bit
 - JDK 17 for development and building
 
-The installer includes FFmpeg 9.1 and FFprobe in the application resources. On first launch, the app unpacks them to `%LOCALAPPDATA%\KT Video Logo Editor\FFmpeg\bin` and uses them automatically. The path field can still select a different FFmpeg executable. Hardware encoders are optional: the app uses one if FFmpeg exposes it and the installed driver can start it, otherwise export retries with `libx264`.
+The installer includes FFmpeg 9.1 and FFprobe in the application resources. On first launch, the app unpacks them to `%LOCALAPPDATA%\KT Video Logo Editor\FFmpeg\bin` and uses them automatically; no separate FFmpeg setup is required. Hardware encoders are optional: the app uses one if FFmpeg exposes it and the installed driver can start it, otherwise export retries with `libx264`.
 
 The bundled FFmpeg essentials build is from Gyan.dev and is licensed under GPLv3. Its license, build information, and FFmpeg 9.1 source archive are unpacked alongside the binaries in the local app data `FFmpeg` folder.
 Before redistributing the installer, verify the corresponding-source obligations for the full Gyan.dev build and its linked third-party libraries; the FFmpeg source archive alone may not satisfy them.
@@ -45,7 +45,7 @@ Run on Windows with JDK 17 and an internet connection for the first packaging bu
 .\gradlew.bat :desktopApp:packageExe
 ```
 
-After the build, the installer is also copied to the repository's top-level `KT Video Logo Editor Installer.exe` file for easy access. The original build output remains under `desktopApp/build/compose/binaries/main/exe/`. During setup, users can choose whether to create desktop and Start menu shortcuts. The app creates its persistent `FFmpeg\bin` folder on first launch.
+After the build, the installer is also copied to the repository's top-level `KT Video Logo Editor Installer (Updated).exe` file for easy access. The original build output remains under `desktopApp/build/compose/binaries/main/exe/`. During setup, users can choose whether to create desktop and Start menu shortcuts. The app creates its persistent `FFmpeg\bin` folder on first launch.
 
 ## Encoding notes
 
