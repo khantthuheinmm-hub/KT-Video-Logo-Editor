@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,11 +66,15 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.ByteArrayOutputStream
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.nio.file.Files
 import java.util.prefs.Preferences
 import javax.imageio.ImageIO
 import org.jetbrains.skia.Image as SkiaImage
@@ -109,6 +114,7 @@ fun main() = application {
 private fun EditorWindow() {
     val scope = rememberCoroutineScope()
     var videos by remember { mutableStateOf<List<File>>(emptyList()) }
+    var videoPreviews by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var logo by remember { mutableStateOf<File?>(null) }
     var logoPreview by remember { mutableStateOf<ImageBitmap?>(null) }
     var introOutroPhoto by remember { mutableStateOf<File?>(null) }
@@ -175,6 +181,31 @@ private fun EditorWindow() {
         }
     }
 
+    LaunchedEffect(videos, isPreparingFfmpeg) {
+        val selectedVideos = videos
+        val selectedPaths = selectedVideos.mapTo(mutableSetOf(), File::getAbsolutePath)
+        videoPreviews = videoPreviews.filterKeys { it in selectedPaths }
+        if (isPreparingFfmpeg || selectedVideos.isEmpty()) return@LaunchedEffect
+
+        val cachedPaths = videoPreviews.keys
+        val pendingVideos = selectedVideos.filterNot { it.absolutePath in cachedPaths }
+        if (pendingVideos.isEmpty()) return@LaunchedEffect
+
+        try {
+            val ffmpeg = withContext(Dispatchers.IO) { FfmpegExporter("").resolveExecutable() }
+            for (video in pendingVideos) {
+                val preview = withContext(Dispatchers.IO) { loadVideoPreview(ffmpeg, video) }
+                if (preview != null && video in videos) {
+                    videoPreviews = videoPreviews + (video.absolutePath to preview)
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            status = "Video preview could not be loaded: ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
     val exportOptions = {
         ExportOptions(
             logo = logo.takeIf { logoEnabled },
@@ -220,6 +251,8 @@ private fun EditorWindow() {
                         Text("Batch queue", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text("${videos.size} video${if (videos.size == 1) "" else "s"} selected",
                             color = TextMuted, fontSize = 12.sp)
+                        Text("Use Ctrl or Shift to select multiple videos.",
+                            color = TextMuted, fontSize = 11.sp)
                     }
                     OutlinedButton(
                         onClick = {
@@ -246,6 +279,7 @@ private fun EditorWindow() {
                             QueueItem(
                                 index = index + 1,
                                 file = file,
+                                preview = videoPreviews[file.absolutePath],
                                 status = when {
                                     isExporting && index + 1 == activeVideo -> "Exporting"
                                     else -> itemResults[file.absolutePath]
@@ -295,14 +329,27 @@ private fun EditorWindow() {
                     }
                 }
                 if (logs.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Column(
-                        Modifier.fillMaxWidth().height(100.dp)
-                            .background(WindowBg, RoundedCornerShape(8.dp))
-                            .verticalScroll(rememberScrollState()).padding(10.dp)
-                    ) {
-                        logs.takeLast(8).forEach { line ->
-                            Text(line, color = TextMuted, fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Export log", color = TextMuted, fontSize = 11.sp,
+                            modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = {
+                                Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                                    StringSelection(logs.joinToString("\n")),
+                                    null
+                                )
+                            }
+                        ) { Text("Copy logs") }
+                    }
+                    SelectionContainer {
+                        Column(
+                            Modifier.fillMaxWidth().height(100.dp)
+                                .background(WindowBg, RoundedCornerShape(8.dp))
+                                .verticalScroll(rememberScrollState()).padding(10.dp)
+                        ) {
+                            logs.takeLast(8).forEach { line ->
+                                Text(line, color = TextMuted, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -784,13 +831,39 @@ private fun ChoiceGrid(
 }
 
 @Composable
-private fun QueueItem(index: Int, file: File, status: String?, enabled: Boolean, onRemove: () -> Unit) {
+private fun QueueItem(
+    index: Int,
+    file: File,
+    preview: ImageBitmap?,
+    status: String?,
+    enabled: Boolean,
+    onRemove: () -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth().background(WindowBg, RoundedCornerShape(9.dp)).padding(9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(index.toString().padStart(2, '0'), color = Accent, fontSize = 11.sp,
             fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(10.dp))
+        if (preview != null) {
+            Image(
+                bitmap = preview,
+                contentDescription = "Preview of ${file.name}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(width = 84.dp, height = 48.dp)
+                    .background(PanelBg, RoundedCornerShape(6.dp))
+            )
+        } else {
+            Box(
+                modifier = Modifier.size(width = 84.dp, height = 48.dp)
+                    .background(PanelBg, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(file.extension.uppercase().ifBlank { "VIDEO" },
+                    color = TextMuted, fontSize = 10.sp, maxLines = 1)
+            }
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(file.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -814,7 +887,7 @@ private fun QueueItem(index: Int, file: File, status: String?, enabled: Boolean,
 
 private fun chooseFiles(multiple: Boolean, extensions: Array<String>): List<File>? {
     val chooser = javax.swing.JFileChooser().apply {
-        dialogTitle = if (multiple) "Select video files" else "Select a file"
+        dialogTitle = if (multiple) "Select videos (Ctrl/Shift for multiple)" else "Select a file"
         isMultiSelectionEnabled = multiple
         isAcceptAllFileFilterUsed = false
         fileFilter = javax.swing.filechooser.FileNameExtensionFilter(
@@ -824,6 +897,30 @@ private fun chooseFiles(multiple: Boolean, extensions: Array<String>): List<File
     }
     if (chooser.showOpenDialog(null) != javax.swing.JFileChooser.APPROVE_OPTION) return null
     return if (multiple) chooser.selectedFiles.toList() else listOf(chooser.selectedFile)
+}
+
+internal fun loadVideoPreview(ffmpeg: File, video: File): ImageBitmap? {
+    val previewFile = Files.createTempFile("kt-video-preview-", ".png").toFile()
+    try {
+        val process = ProcessBuilder(
+            ffmpeg.absolutePath,
+            "-hide_banner", "-loglevel", "error",
+            "-i", video.absolutePath,
+            "-frames:v", "1",
+            "-vf", "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2",
+            "-y", previewFile.absolutePath
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        if (!process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            return null
+        }
+        if (process.exitValue() != 0 || !previewFile.isFile || previewFile.length() == 0L) {
+            return null
+        }
+        return loadImagePreview(previewFile)
+    } finally {
+        previewFile.delete()
+    }
 }
 
 private fun chooseFolder(): File? {

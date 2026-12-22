@@ -15,6 +15,9 @@ A Windows desktop video editor for applying brand treatments to local videos in 
 - Automatic NVENC / Intel Quick Sync / AMD AMF H.264 selection when available, with CPU fallback
 - Fast, balanced, and high-quality CPU encoding presets
 - Per-video progress, batch progress, error details, and cancellation
+- Selectable export logs with a one-click copy action
+- Video thumbnails in the batch queue and image previews for selected logo and intro/outro photos
+- Multi-select videos in one file-picker pass using Ctrl or Shift
 - Choose any export folder; the selection is remembered on this PC
 - Installer shortcut prompt lets users choose whether to create desktop and Start menu shortcuts
 
@@ -23,7 +26,7 @@ A Windows desktop video editor for applying brand treatments to local videos in 
 - Windows 10/11, 64-bit
 - JDK 17 for development and building
 
-The installer includes FFmpeg 9.1 and FFprobe in the application resources. On first launch, the app unpacks them to `%LOCALAPPDATA%\KT Video Logo Editor\FFmpeg\bin` and uses them automatically; no separate FFmpeg setup is required. Hardware encoders are optional: the app uses one if FFmpeg exposes it and the installed driver can start it, otherwise export retries with `libx264`.
+The installer includes FFmpeg 9.1 and FFprobe in the application resources. On first launch, the app unpacks them to `%LOCALAPPDATA%\KT Video Logo Editor\FFmpeg\bin`, verifies their checksums, and repairs incomplete copies automatically; no separate FFmpeg setup is required. Hardware encoders are optional: the app uses one if FFmpeg exposes it and the installed driver can start it, otherwise export retries with `libx264`.
 
 The bundled FFmpeg essentials build is from Gyan.dev and is licensed under GPLv3. Its license, build information, and FFmpeg 9.1 source archive are unpacked alongside the binaries in the local app data `FFmpeg` folder.
 Before redistributing the installer, verify the corresponding-source obligations for the full Gyan.dev build and its linked third-party libraries; the FFmpeg source archive alone may not satisfy them.

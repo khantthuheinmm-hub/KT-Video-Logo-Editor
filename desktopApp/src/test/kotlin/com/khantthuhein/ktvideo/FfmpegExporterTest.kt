@@ -5,6 +5,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
@@ -97,6 +98,36 @@ class FfmpegExporterTest {
     }
 
     @Test
+    fun repairsIncompleteBundledFfmpegInstallation() {
+        assumeTrue(
+            System.getProperty("os.name").startsWith("Windows", ignoreCase = true),
+            "The bundled Windows executables can only be verified on Windows."
+        )
+        val installDirectory = Files.createTempDirectory("kt-video-ffmpeg-install-").toFile()
+        try {
+            val binDirectory = File(installDirectory, "bin").apply { mkdirs() }
+            File(binDirectory, "ffmpeg.exe").writeBytes(ByteArray(1024) { 0x4D })
+            File(binDirectory, "ffprobe.exe").writeText("incomplete")
+            File(installDirectory, "version.txt").writeText("9.1")
+
+            val executable = extractBundledFfmpegExecutable(installDirectory) { path ->
+                FfmpegExporter::class.java.getResourceAsStream(path)
+            }
+            assertTrue(executable?.isFile == true)
+
+            val process = ProcessBuilder(executable!!.absolutePath, "-version")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            assertEquals(0, process.waitFor(), output)
+            assertContains(output, "ffmpeg version 9.1")
+            assertTrue(File(binDirectory, "ffprobe.exe").length() > 100L * 1024 * 1024)
+        } finally {
+            installDirectory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rendersBatchCompositionWithFfmpegWhenConfigured() {
         val ffmpegPath = System.getenv("FFMPEG_TEST_BINARY")
         assumeTrue(
@@ -134,6 +165,7 @@ class FfmpegExporterTest {
                     "-frames:v", "1", photo.absolutePath
                 )
             )
+            assertNotNull(loadVideoPreview(ffmpeg, input), "The selected video should show a frame preview.")
 
             val result = FfmpegExporter(ffmpeg.absolutePath).export(
                 input = input,

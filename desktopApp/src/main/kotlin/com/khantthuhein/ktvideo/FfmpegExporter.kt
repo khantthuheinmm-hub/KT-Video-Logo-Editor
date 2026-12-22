@@ -3,11 +3,16 @@ package com.khantthuhein.ktvideo
 import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Properties
 import java.util.concurrent.TimeUnit
 
 data class ExportResult(
@@ -46,12 +51,12 @@ class FfmpegExporter(private val configuredPath: String) {
             return file
         }
 
-        bundledFfmpegExecutable()?.let {
+        extractBundledFfmpegExecutable()?.let {
             ffmpegExecutable = it
             return it
         }
 
-        extractBundledFfmpegExecutable()?.let {
+        bundledFfmpegExecutable()?.let {
             ffmpegExecutable = it
             return it
         }
@@ -477,57 +482,137 @@ internal fun bundledFfmpegExecutable(
         .firstOrNull(File::isFile)
 }
 
-internal fun extractBundledFfmpegExecutable(): File? {
+private val ffmpegExtractionMonitor = Any()
+
+internal fun extractBundledFfmpegExecutable(): File? =
+    extractBundledFfmpegExecutable(
+        ffmpegDirectory = localFfmpegDirectory(),
+        resource = { path -> FfmpegExporter::class.java.getResourceAsStream(path) }
+    )
+
+internal fun extractBundledFfmpegExecutable(
+    ffmpegDirectory: File,
+    resource: (String) -> InputStream?
+): File? {
     if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) return null
 
-    val version = bundledResource("/ffmpeg/version.txt")?.bufferedReader()?.use {
-        it.readText().trim()
-    }?.takeIf(String::isNotEmpty) ?: return null
-    val executableResource = "/ffmpeg/bin/ffmpeg.exe"
-    if (FfmpegExporter::class.java.getResource(executableResource) == null) return null
-
-    val localAppData = System.getenv("LOCALAPPDATA")
-        ?.takeIf(String::isNotBlank)
-        ?.let(::File)
-        ?: File(System.getProperty("user.home"), "AppData/Local")
-    val ffmpegDirectory = File(localAppData, "KT Video Logo Editor/FFmpeg")
+    val manifest = resource("/ffmpeg/manifest.properties")?.bufferedReader()?.use {
+        Properties().apply { load(it) }
+    } ?: return null
+    val version = manifest.getProperty("version")?.takeIf(String::isNotBlank) ?: return null
+    val expectedFfmpegHash = manifest.getProperty("ffmpeg.sha256")
+        ?: error("Bundled FFmpeg checksum is missing.")
+    val expectedFfprobeHash = manifest.getProperty("ffprobe.sha256")
+        ?: error("Bundled FFprobe checksum is missing.")
     val binDirectory = File(ffmpegDirectory, "bin")
     val executable = File(binDirectory, "ffmpeg.exe")
     val ffprobe = File(binDirectory, "ffprobe.exe")
     val installedVersion = File(ffmpegDirectory, "version.txt")
-    if (executable.isFile && ffprobe.isFile && installedVersion.isFile &&
-        installedVersion.readText().trim() == version
-    ) {
-        return executable
-    }
 
-    check(binDirectory.mkdirs() || binDirectory.isDirectory) {
-        "Could not create the bundled FFmpeg folder: ${binDirectory.absolutePath}"
+    synchronized(ffmpegExtractionMonitor) {
+        check(ffmpegDirectory.mkdirs() || ffmpegDirectory.isDirectory) {
+            "Could not create the bundled FFmpeg folder: ${ffmpegDirectory.absolutePath}"
+        }
+        val lockFile = File(ffmpegDirectory, ".install.lock")
+        FileChannel.open(
+            lockFile.toPath(),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE
+        ).use { channel ->
+            channel.lock().use {
+                if (installedVersion.isFile &&
+                    installedVersion.readText().trim() == version &&
+                    hasSha256(executable, expectedFfmpegHash) &&
+                    hasSha256(ffprobe, expectedFfprobeHash)
+                ) {
+                    return executable
+                }
+
+                val stagingDirectory = Files.createTempDirectory(
+                    ffmpegDirectory.toPath(),
+                    ".ffmpeg-install-"
+                ).toFile()
+                try {
+                    val stagedFfmpeg = File(stagingDirectory, "bin/ffmpeg.exe")
+                    val stagedFfprobe = File(stagingDirectory, "bin/ffprobe.exe")
+                    copyBundledResource(resource, "/ffmpeg/bin/ffmpeg.exe", stagedFfmpeg)
+                    copyBundledResource(resource, "/ffmpeg/bin/ffprobe.exe", stagedFfprobe)
+                    check(hasSha256(stagedFfmpeg, expectedFfmpegHash)) {
+                        "Bundled ffmpeg.exe failed its integrity check."
+                    }
+                    check(hasSha256(stagedFfprobe, expectedFfprobeHash)) {
+                        "Bundled ffprobe.exe failed its integrity check."
+                    }
+
+                    moveAtomically(stagedFfmpeg, executable)
+                    moveAtomically(stagedFfprobe, ffprobe)
+                    copyBundledResource(resource, "/ffmpeg/LICENSE", File(ffmpegDirectory, "LICENSE"))
+                    copyBundledResource(resource, "/ffmpeg/README.txt", File(ffmpegDirectory, "README.txt"))
+                    copyBundledResource(
+                        resource,
+                        "/ffmpeg/source/ffmpeg-9.1.tar.xz",
+                        File(ffmpegDirectory, "source/ffmpeg-9.1.tar.xz")
+                    )
+                    val stagedVersion = File(stagingDirectory, "version.txt").apply {
+                        writeText(version)
+                    }
+                    moveAtomically(stagedVersion, installedVersion)
+                } finally {
+                    stagingDirectory.deleteRecursively()
+                }
+            }
+        }
     }
-    copyBundledResource(executableResource, executable)
-    copyBundledResource("/ffmpeg/bin/ffprobe.exe", ffprobe)
-    copyBundledResource("/ffmpeg/LICENSE", File(ffmpegDirectory, "LICENSE"))
-    copyBundledResource("/ffmpeg/README.txt", File(ffmpegDirectory, "README.txt"))
-    copyBundledResource(
-        "/ffmpeg/source/ffmpeg-9.1.tar.xz",
-        File(ffmpegDirectory, "source/ffmpeg-9.1.tar.xz")
-    )
-    installedVersion.writeText(version)
     return executable
 }
 
-private fun bundledResource(path: String): InputStream? =
-    FfmpegExporter::class.java.getResourceAsStream(path)
+private fun localFfmpegDirectory(): File {
+    val localAppData = System.getenv("LOCALAPPDATA")
+        ?.takeIf(String::isNotBlank)
+        ?.let(::File)
+        ?: File(System.getProperty("user.home"), "AppData/Local")
+    return File(localAppData, "KT Video Logo Editor/FFmpeg")
+}
 
-private fun copyBundledResource(path: String, destination: File) {
-    val input = bundledResource(path)
+private fun copyBundledResource(
+    resource: (String) -> InputStream?,
+    path: String,
+    destination: File
+) {
+    val input = resource(path)
         ?: error("Bundled FFmpeg resource is missing: $path")
     check(destination.parentFile.mkdirs() || destination.parentFile.isDirectory) {
         "Could not create the bundled FFmpeg folder: ${destination.parentFile.absolutePath}"
     }
-    val temporary = File(destination.parentFile, "${destination.name}.tmp")
-    input.use { Files.copy(it, temporary.toPath(), StandardCopyOption.REPLACE_EXISTING) }
-    Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    input.use { Files.copy(it, destination.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+}
+
+private fun hasSha256(file: File, expectedHash: String): Boolean {
+    if (!file.isFile) return false
+    val digest = MessageDigest.getInstance("SHA-256")
+    Files.newInputStream(file.toPath()).use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+    return actualHash.equals(expectedHash, ignoreCase = true)
+}
+
+private fun moveAtomically(source: File, destination: File) {
+    try {
+        Files.move(
+            source.toPath(),
+            destination.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING
+        )
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
 }
 
 private fun applicationResourceDirectories(): List<File> = buildList {

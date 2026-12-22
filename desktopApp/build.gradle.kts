@@ -90,6 +90,31 @@ val prepareBundledFfmpeg by tasks.registering(Copy::class) {
     into(bundledFfmpegResources)
 }
 
+val writeBundledFfmpegManifest by tasks.registering {
+    val ffmpegExecutable = bundledFfmpegResources.map { it.file("ffmpeg/bin/ffmpeg.exe") }
+    val ffprobeExecutable = bundledFfmpegResources.map { it.file("ffmpeg/bin/ffprobe.exe") }
+    val versionFile = bundledFfmpegResources.map { it.file("ffmpeg/version.txt") }
+    val manifestFile = bundledFfmpegResources.map { it.file("ffmpeg/manifest.properties") }
+
+    dependsOn(prepareBundledFfmpeg)
+    inputs.files(ffmpegExecutable, ffprobeExecutable, versionFile)
+    outputs.file(manifestFile)
+    doLast {
+        val ffmpeg = ffmpegExecutable.get().asFile
+        val ffprobe = ffprobeExecutable.get().asFile
+        val version = versionFile.get().asFile.readText().trim()
+        check(version.isNotEmpty()) { "Bundled FFmpeg version is missing." }
+        manifestFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(
+                "version=$version\n" +
+                    "ffmpeg.sha256=${sha256(ffmpeg)}\n" +
+                    "ffprobe.sha256=${sha256(ffprobe)}\n"
+            )
+        }
+    }
+}
+
 val copyWindowsInstaller by tasks.registering {
     val installer = layout.buildDirectory.file(
         "compose/binaries/main/exe/KT Video Logo Editor-1.0.0.exe"
@@ -115,7 +140,7 @@ sourceSets.main {
 }
 
 tasks.named("processResources") {
-    dependsOn(prepareBundledFfmpeg)
+    dependsOn(writeBundledFfmpegManifest)
 }
 
 kotlin {
@@ -174,6 +199,6 @@ tasks.configureEach {
         name == "packageExe" ||
         name == "packageMsi"
     ) {
-        dependsOn(prepareBundledFfmpeg)
+    dependsOn(writeBundledFfmpegManifest)
     }
 }
