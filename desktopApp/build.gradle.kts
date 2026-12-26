@@ -13,7 +13,10 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val ffmpegArchive = layout.buildDirectory.file("ffmpeg/ffmpeg-9.1-essentials_build.zip")
+val suppliedFfmpegArchive = providers.gradleProperty("ffmpegArchive").orNull?.let(::File)
+val ffmpegArchive = layout.file(providers.provider {
+    suppliedFfmpegArchive ?: layout.buildDirectory.file("ffmpeg/ffmpeg-9.1-essentials_build.zip").get().asFile
+})
 val bundledFfmpegResources = layout.buildDirectory.dir("generated/ffmpeg-classpath-resources")
 val ffmpegArchiveUrl =
     "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip"
@@ -33,10 +36,14 @@ fun sha256(file: File): String {
 }
 
 val downloadBundledFfmpeg by tasks.registering {
-    outputs.file(ffmpegArchive)
-    outputs.upToDateWhen { false }
     doLast {
         val destination = ffmpegArchive.get().asFile
+        if (suppliedFfmpegArchive != null) {
+            check(destination.isFile && sha256(destination) == ffmpegArchiveSha256) {
+                "The supplied FFmpeg archive is missing or has an unexpected checksum."
+            }
+            return@doLast
+        }
         if (!destination.isFile || sha256(destination) != ffmpegArchiveSha256) {
             destination.parentFile.mkdirs()
             val partial = File(destination.parentFile, "${destination.name}.part")

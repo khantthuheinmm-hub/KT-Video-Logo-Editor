@@ -19,7 +19,11 @@ internal object FfmpegFilterGraph {
         val filters = mutableListOf<String>()
         val frameSize = metadata?.let { outputDimensions(it.width, it.height, options.resolution) }
         val baseScale = if (frameSize != null) {
-            "scale=${frameSize.first}:${frameSize.second}:flags=lanczos,setsar=1"
+            if (frameSize.first == metadata.width && frameSize.second == metadata.height) {
+                "setsar=1"
+            } else {
+                "scale=${frameSize.first}:${frameSize.second}:flags=lanczos,setsar=1"
+            }
         } else {
             val maximumSide = resolutionMaxSide(options.resolution)
             if (maximumSide == null) "null" else {
@@ -32,14 +36,22 @@ internal object FfmpegFilterGraph {
         var videoLabel = "base"
         inputIndexes.logo?.let { logoIndex ->
             val size = options.logoSizePercent.coerceIn(3f, 30f) / 100f
-            filters.add(
-                "[$logoIndex:v][base]scale2ref=w='min(iw,main_w*$size)':" +
-                    "h='min(ih,main_h*0.30)':" +
-                    "force_original_aspect_ratio=decrease:flags=lanczos[logo][logobase]"
-            )
-            filters.add(
-                "[logobase][logo]overlay=${logoCoordinates(options.logoPosition)}[logoout]"
-            )
+            if (frameSize != null) {
+                val maxWidth = (frameSize.first * size).roundToInt().coerceAtLeast(2)
+                val maxHeight = (frameSize.second * 0.30f).roundToInt().coerceAtLeast(2)
+                filters.add(
+                    "[$logoIndex:v]scale=w='min(iw,$maxWidth)':h='min(ih,$maxHeight)':" +
+                        "force_original_aspect_ratio=decrease:flags=lanczos[logo]"
+                )
+                filters.add("[base][logo]overlay=${logoCoordinates(options.logoPosition)}[logoout]")
+            } else {
+                filters.add(
+                    "[$logoIndex:v][base]scale2ref=w='min(iw,main_w*$size)':" +
+                        "h='min(ih,main_h*0.30)':" +
+                        "force_original_aspect_ratio=decrease:flags=lanczos[logo][logobase]"
+                )
+                filters.add("[logobase][logo]overlay=${logoCoordinates(options.logoPosition)}[logoout]")
+            }
             videoLabel = "logoout"
         }
 

@@ -44,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -91,11 +92,36 @@ private val editorPreferences = Preferences.userNodeForPackage(FfmpegExporter::c
 private const val OUTPUT_FOLDER_PREFERENCE_KEY = "outputFolder"
 
 fun main() = application {
+    var exporting by remember { mutableStateOf(false) }
+    var hidden by remember { mutableStateOf(false) }
+    val windowState = rememberWindowState(width = 1320.dp, height = 860.dp)
+    val background = remember { DesktopBackgroundController() }
+    DisposableEffect(background) {
+        onDispose { background.close() }
+    }
+    val runInBackground = {
+        if (background.show { hidden = false }) {
+            hidden = true
+        } else {
+            windowState.isMinimized = true
+        }
+    }
     Window(
         title = "KT Video Logo Editor",
-        state = rememberWindowState(width = 1320.dp, height = 860.dp),
-        onCloseRequest = ::exitApplication
+        state = windowState,
+        onCloseRequest = { if (exporting) runInBackground() else exitApplication() }
     ) {
+        LaunchedEffect(hidden) {
+            window.isVisible = !hidden
+            if (!hidden) {
+                background.close()
+                windowState.isMinimized = false
+                window.toFront()
+            }
+        }
+        LaunchedEffect(exporting) {
+            if (!exporting && hidden) background.notifyFinished()
+        }
         MaterialTheme(
             colorScheme = darkColorScheme(
                 primary = Accent,
@@ -105,13 +131,17 @@ fun main() = application {
                 onSurface = Color.White
             )
         ) {
-            EditorWindow()
+            EditorWindow(exporting, { exporting = it }, runInBackground)
         }
     }
 }
 
 @Composable
-private fun EditorWindow() {
+private fun EditorWindow(
+    isExporting: Boolean,
+    onExportingChange: (Boolean) -> Unit,
+    onBackground: () -> Unit
+) {
     val scope = rememberCoroutineScope()
     var videos by remember { mutableStateOf<List<File>>(emptyList()) }
     var videoPreviews by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
@@ -148,7 +178,6 @@ private fun EditorWindow() {
     var speedPreset by remember { mutableStateOf("Fast") }
     var isPreparingFfmpeg by remember { mutableStateOf(true) }
     var ffmpegSetupError by remember { mutableStateOf<String?>(null) }
-    var isExporting by remember { mutableStateOf(false) }
     val cancelSignal = remember { AtomicBoolean(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var activeVideo by remember { mutableIntStateOf(0) }
@@ -321,6 +350,8 @@ private fun EditorWindow() {
                         }
                     }
                     if (isExporting) {
+                        OutlinedButton(onClick = onBackground) { Text("Background") }
+                        Spacer(Modifier.width(8.dp))
                         OutlinedButton(onClick = {
                             cancelSignal.set(true)
                             runningProcess?.destroyForcibly()
@@ -646,7 +677,7 @@ private fun EditorWindow() {
 
             Button(
                 onClick = {
-                    isExporting = true
+                    onExportingChange(true)
                     cancelSignal.set(false)
                     progress = 0f
                     activeVideo = 0
@@ -722,7 +753,7 @@ private fun EditorWindow() {
                             logs = (logs + status).takeLast(120)
                         } finally {
                             runningProcess = null
-                            isExporting = false
+                            onExportingChange(false)
                         }
                     }
                 },

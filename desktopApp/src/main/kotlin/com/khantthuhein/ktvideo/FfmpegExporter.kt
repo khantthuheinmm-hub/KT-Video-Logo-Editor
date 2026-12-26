@@ -14,6 +14,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.Properties
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class ExportResult(
     val success: Boolean,
@@ -91,6 +94,11 @@ class FfmpegExporter(private val configuredPath: String) {
         }
 
         val output = createOutputFile(input, outputDirectory, batchIndex)
+        val staging = try {
+            Files.createTempFile(outputDirectory.toPath(), ".kt-export-", ".partial.mp4").toFile()
+        } catch (error: Exception) {
+            return ExportResult(false, message = "Could not create output file: ${error.message}")
+        }
         val temporaryTextFiles = mutableListOf<File>()
         try {
             val metadata = readMetadata(ffmpeg, input, onLog)
@@ -126,12 +134,11 @@ class FfmpegExporter(private val configuredPath: String) {
             onLog("[$batchIndex/$batchTotal] ${input.name}")
             encoders.forEachIndexed { index, encoder ->
                 if (shouldCancel()) {
-                    output.delete()
                     return ExportResult(false, message = "Export was cancelled.", cancelled = true)
                 }
                 if (index > 0) {
                     onLog("Hardware encoding was unavailable; retrying with the CPU encoder.")
-                    output.delete()
+                    staging.delete()
                     onProgress(0f)
                 } else if (encoder.hardwareAccelerated) {
                     onLog("Using ${encoder.name} hardware encoding.")
@@ -142,10 +149,11 @@ class FfmpegExporter(private val configuredPath: String) {
                 val command = buildCommand(
                     ffmpeg = ffmpeg,
                     input = input,
-                    output = output,
+                    output = staging,
                     options = options,
                     filter = filter,
-                    encoder = encoder
+                    encoder = encoder,
+                    outputDuration = outputDuration
                 )
                 val attempt = runEncoder(
                     command = command,
@@ -155,7 +163,6 @@ class FfmpegExporter(private val configuredPath: String) {
                     shouldCancel = shouldCancel
                 )
                 if (attempt.cancelled || shouldCancel()) {
-                    output.delete()
                     return ExportResult(
                         false,
                         message = "Export was cancelled.",
@@ -163,14 +170,14 @@ class FfmpegExporter(private val configuredPath: String) {
                         encoder = encoder.name
                     )
                 }
-                if (attempt.exitCode == 0 && output.isFile && output.length() > 0L) {
+                if (attempt.exitCode == 0 && staging.isFile && staging.length() > 0L) {
+                    Files.move(staging.toPath(), output.toPath())
                     onProgress(1f)
                     onLog("Saved: ${output.name} · ${encoder.name}")
                     return ExportResult(true, output, encoder = encoder.name)
                 }
                 if (encoder.hardwareAccelerated) hardwareEncoderFailed = true
                 if (!encoder.hardwareAccelerated || index == encoders.lastIndex) {
-                    output.delete()
                     val details = attempt.errorLines.joinToString("\n").ifBlank {
                         "FFmpeg exited with code ${attempt.exitCode}."
                     }
@@ -181,19 +188,17 @@ class FfmpegExporter(private val configuredPath: String) {
                     )
                 }
             }
-            output.delete()
             return ExportResult(false, message = "No video encoder was available.")
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
-            output.delete()
             return ExportResult(false, message = "Export was cancelled.", cancelled = true)
         } catch (error: Exception) {
-            output.delete()
             return ExportResult(
                 false,
                 message = error.message ?: error.javaClass.simpleName
             )
         } finally {
+            staging.delete()
             temporaryTextFiles.forEach(File::delete)
             onProcess(null)
         }
@@ -205,10 +210,11 @@ class FfmpegExporter(private val configuredPath: String) {
         output: File,
         options: ExportOptions,
         filter: String,
-        encoder: VideoEncoder
+        encoder: VideoEncoder,
+        outputDuration: Double
     ): List<String> = buildList {
         add(ffmpeg.absolutePath)
-        addAll(listOf("-hide_banner", "-y", "-i", input.absolutePath))
+        addAll(listOf("-hide_banner", "-nostdin", "-y", "-filter_complex_threads", "2", "-i", input.absolutePath))
         options.logo?.let { addAll(listOf("-i", it.absolutePath)) }
         val photoDuration = options.introOutroDurationSeconds.coerceIn(1, 15)
         val photoFrameRate = options.frameRate.takeIf { it == "30 FPS" || it == "60 FPS" }
@@ -229,7 +235,10 @@ class FfmpegExporter(private val configuredPath: String) {
             )
         )
         addAll(encoder.arguments)
-        addAll(listOf("-threads:v", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"))
+        addAll(listOf("-threads:v", "${Runtime.getRuntime().availableProcessors().coerceIn(1, 8)}", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"))
+        if (outputDuration > 0.0 && outputDuration.isFinite()) {
+            addAll(listOf("-t", outputDuration.toString()))
+        }
         if (photo != null && options.introOutroPosition in setOf("Start", "Both")) {
             addAll(listOf("-af", "asetpts=PTS+${photoDuration}/TB"))
         }
@@ -258,29 +267,53 @@ class FfmpegExporter(private val configuredPath: String) {
             .start()
         onProcess(process)
         var lastOutTime = 0.0
-        val errorLines = ArrayDeque<String>()
-        process.inputStream.bufferedReader().useLines { lines ->
-            lines.forEach { rawLine ->
-                if (shouldCancel()) {
-                    process.destroyForcibly()
-                    return@forEach
-                }
-                val line = rawLine.trim()
-                if (line.startsWith("out_time_ms=")) {
-                    lastOutTime = line.substringAfter('=').toDoubleOrNull()
-                        ?.div(1_000_000.0) ?: lastOutTime
-                    if (outputDuration > 0.0) {
-                        onProgress((lastOutTime / outputDuration).coerceIn(0.0, 0.99).toFloat())
+        val lastAdvance = AtomicLong(System.nanoTime())
+        val stalled = AtomicBoolean(false)
+        val watchdog = Thread({
+            try {
+                while (process.isAlive) {
+                    Thread.sleep(1000)
+                    if (shouldCancel()) {
+                        process.destroyForcibly()
+                    } else if (System.nanoTime() - lastAdvance.get() > TimeUnit.SECONDS.toNanos(90)) {
+                        stalled.set(true)
+                        process.destroyForcibly()
                     }
-                } else if (line.isNotEmpty() && !line.contains('=')) {
-                    errorLines.addLast(line)
-                    while (errorLines.size > 40) errorLines.removeFirst()
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }, "ffmpeg-export-watchdog").apply { isDaemon = true; start() }
+        val errorLines = ArrayDeque<String>()
+        try {
+            process.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { rawLine ->
+                    if (shouldCancel()) {
+                        process.destroyForcibly()
+                        return@forEach
+                    }
+                    val line = rawLine.trim()
+                    if (line.startsWith("out_time_ms=")) {
+                        val time = line.substringAfter('=').toDoubleOrNull()?.div(1_000_000.0) ?: lastOutTime
+                        if (time > lastOutTime) lastAdvance.set(System.nanoTime())
+                        lastOutTime = time
+                        if (outputDuration > 0.0) {
+                            onProgress((lastOutTime / outputDuration).coerceIn(0.0, 0.99).toFloat())
+                        }
+                    } else if (line.isNotEmpty() && !line.contains('=')) {
+                        errorLines.addLast(line)
+                        while (errorLines.size > 40) errorLines.removeFirst()
+                    }
                 }
             }
+            val exitCode = process.waitFor()
+            if (stalled.get()) errorLines.addLast("FFmpeg stopped after 90 seconds without export progress.")
+            return EncoderAttempt(exitCode, errorLines.toList(), shouldCancel())
+        } finally {
+            watchdog.interrupt()
+            if (process.isAlive) process.destroyForcibly()
+            onProcess(null)
         }
-        val exitCode = process.waitFor()
-        onProcess(null)
-        return EncoderAttempt(exitCode, errorLines.toList(), shouldCancel())
     }
 
     private fun selectHardwareEncoder(
@@ -299,12 +332,15 @@ class FfmpegExporter(private val configuredPath: String) {
             onLog("Could not check hardware encoders: ${error.message ?: error.javaClass.simpleName}")
             return null
         }
+        val encoderOutput = CompletableFuture.supplyAsync {
+            process.inputStream.bufferedReader().use { it.readText() }
+        }
         if (!process.waitFor(15, TimeUnit.SECONDS)) {
             process.destroyForcibly()
             onLog("Hardware encoder detection timed out; using the CPU encoder.")
             return null
         }
-        val output = process.inputStream.bufferedReader().use { it.readText() }
+        val output = encoderOutput.get(5, TimeUnit.SECONDS)
         if (process.exitValue() != 0) {
             onLog("FFmpeg could not list encoders; using the CPU encoder.")
             return null
@@ -319,13 +355,13 @@ class FfmpegExporter(private val configuredPath: String) {
             "High quality" -> 18
             else -> 23
         }
-        return when {
-            output.contains("h264_nvenc") -> VideoEncoder(
+        val candidates = buildList {
+            if (output.contains("h264_nvenc")) add(VideoEncoder(
                 "h264_nvenc",
                 listOf("-preset", hardwareProfile.first, "-cq", quality.toString(), "-b:v", "0"),
                 hardwareAccelerated = true
-            ).also { cachedHardwareEncoder = it }
-            output.contains("h264_qsv") -> VideoEncoder(
+            ))
+            if (output.contains("h264_qsv")) add(VideoEncoder(
                 "h264_qsv",
                 listOf(
                     "-preset", hardwareProfile.second,
@@ -336,8 +372,8 @@ class FfmpegExporter(private val configuredPath: String) {
                     }
                 ),
                 hardwareAccelerated = true
-            ).also { cachedHardwareEncoder = it }
-            output.contains("h264_amf") -> VideoEncoder(
+            ))
+            if (output.contains("h264_amf")) add(VideoEncoder(
                 "h264_amf",
                 listOf(
                     "-quality", hardwareProfile.third,
@@ -347,10 +383,25 @@ class FfmpegExporter(private val configuredPath: String) {
                     "-qp_b", (quality + 2).toString()
                 ),
                 hardwareAccelerated = true
-            ).also { cachedHardwareEncoder = it }
-            else -> null.also {
-                onLog("No supported hardware H.264 encoder found; using the CPU encoder.")
+            ))
+        }
+        return candidates.firstOrNull { encoder ->
+            val probe = try {
+                ProcessBuilder(
+                    listOf(ffmpeg.absolutePath, "-hide_banner", "-nostdin", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "color=size=256x144:rate=30", "-frames:v", "1", "-c:v", encoder.name) +
+                        encoder.arguments + listOf("-f", "null", "-")
+                ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            } catch (_: Exception) {
+                return@firstOrNull false
             }
+            val completed = probe.waitFor(8, TimeUnit.SECONDS)
+            if (!completed) probe.destroyForcibly()
+            completed && probe.exitValue() == 0
+        }.also {
+            cachedHardwareEncoder = it
+            if (it == null) onLog("No usable hardware H.264 encoder found; using the CPU encoder.")
         }
     }
 
@@ -362,7 +413,7 @@ class FfmpegExporter(private val configuredPath: String) {
         }
         return VideoEncoder(
             "libx264",
-            listOf("-preset", settings.first, "-crf", settings.second, "-threads", "0"),
+            listOf("-preset", settings.first, "-crf", settings.second),
             hardwareAccelerated = false
         )
     }
@@ -393,12 +444,15 @@ class FfmpegExporter(private val configuredPath: String) {
             onLog("Could not read video metadata: ${error.message ?: error.javaClass.simpleName}")
             return null
         }
+        val metadataOutput = CompletableFuture.supplyAsync {
+            process.inputStream.bufferedReader().use { it.readLines() }
+        }
         if (!process.waitFor(15, TimeUnit.SECONDS)) {
             process.destroyForcibly()
             onLog("FFprobe timed out; continuing without metadata.")
             return null
         }
-        val lines = process.inputStream.bufferedReader().use { it.readLines() }
+        val lines = metadataOutput.get(5, TimeUnit.SECONDS)
         if (process.exitValue() != 0) {
             onLog("FFprobe could not read this video's metadata.")
             return null

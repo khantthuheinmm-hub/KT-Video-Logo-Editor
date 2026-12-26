@@ -79,6 +79,21 @@ class FfmpegExporterTest {
     }
 
     @Test
+    fun avoidsRescalingOriginalVideoAndBoundsLogoToFrame() {
+        val graph = FfmpegFilterGraph.build(
+            options = ExportOptions(
+                logo = File("logo.png"), logoPosition = "Bottom right", logoSizePercent = 15f
+            ),
+            metadata = VideoMetadata(1280, 720, 30.0, 10.0),
+            inputIndexes = OverlayInputIndexes(1, null, null),
+            temporaryTextFiles = mutableListOf()
+        )
+        assertContains(graph, "[0:v]setsar=1[base]")
+        assertContains(graph, "scale=w='min(iw,192)'")
+        assertContains(graph, "[base][logo]overlay=")
+    }
+
+    @Test
     fun findsFfmpegInPackagedApplicationResources() {
         val appDirectory = Files.createTempDirectory("kt-video-app-resources-").toFile()
         try {
