@@ -89,8 +89,44 @@ class FfmpegExporterTest {
             temporaryTextFiles = mutableListOf()
         )
         assertContains(graph, "[0:v]setsar=1[base]")
-        assertContains(graph, "scale=w='min(iw,192)'")
+        assertContains(graph, "scale=w='max(1,min(192,216*iw/ih))'")
         assertContains(graph, "[base][logo]overlay=")
+    }
+
+    @Test
+    fun rendersSelectedLogoThroughoutVideoWhenConfigured() {
+        val binary = System.getenv("FFMPEG_TEST_BINARY")
+        assumeTrue(!binary.isNullOrBlank() && File(binary).isFile)
+        val ffmpeg = File(binary!!).absoluteFile
+        val directory = Files.createTempDirectory("kt-logo-pixels-").toFile()
+        try {
+            val input = File(directory, "black.mp4")
+            val logo = File(directory, "small-logo.png")
+            val output = File(directory, "output").apply { mkdirs() }
+            val image = java.awt.image.BufferedImage(12, 12, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            val graphics = image.createGraphics()
+            graphics.color = java.awt.Color.RED
+            graphics.fillRect(0, 0, 12, 12)
+            graphics.dispose()
+            javax.imageio.ImageIO.write(image, "png", logo)
+            runProcess(listOf(ffmpeg.absolutePath, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=black:size=320x180:rate=30:duration=2",
+                "-c:v", "libx264", "-preset", "ultrafast", "-threads:v", "4", "-pix_fmt", "yuv420p", input.absolutePath))
+            val result = FfmpegExporter(ffmpeg.absolutePath).export(
+                input, output, ExportOptions(logo, "Top right", 20f, encoderPreference = "CPU"),
+                1, 1, {}, {}, {}
+            )
+            assertTrue(result.success, result.message)
+            for (time in listOf("0.1", "1.5")) {
+                val frame = File(directory, "frame-$time.png")
+                runProcess(listOf(ffmpeg.absolutePath, "-hide_banner", "-loglevel", "error", "-y",
+                    "-ss", time, "-i", result.output!!.absolutePath, "-frames:v", "1", "-threads:v", "1", frame.absolutePath))
+                val pixel = java.awt.Color(javax.imageio.ImageIO.read(frame).getRGB(285, 31))
+                assertTrue(pixel.red > 150 && pixel.red > pixel.green * 2, "Logo missing at $time seconds: $pixel")
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test

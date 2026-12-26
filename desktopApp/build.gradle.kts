@@ -13,6 +13,7 @@ plugins {
     id("org.jetbrains.compose")
 }
 
+val appVersion = "1.0.1"
 val suppliedFfmpegArchive = providers.gradleProperty("ffmpegArchive").orNull?.let(::File)
 val ffmpegArchive = layout.file(providers.provider {
     suppliedFfmpegArchive ?: layout.buildDirectory.file("ffmpeg/ffmpeg-9.1-essentials_build.zip").get().asFile
@@ -124,7 +125,7 @@ val writeBundledFfmpegManifest by tasks.registering {
 
 val copyWindowsInstaller by tasks.registering {
     val installer = layout.buildDirectory.file(
-        "compose/binaries/main/exe/KT Video Logo Editor-1.0.0.exe"
+        "compose/binaries/main/exe/KT Video Logo Editor-$appVersion.exe"
     )
     val easyToFindInstaller = rootProject.layout.projectDirectory.file(
         "KT Video Logo Editor Installer (Updated).exe"
@@ -177,7 +178,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi
             )
             packageName = "KT Video Logo Editor"
-            packageVersion = "1.0.0"
+            packageVersion = appVersion
             description = "Batch video logo and watermark editor"
             vendor = "Khant Thu Hein"
             windows {

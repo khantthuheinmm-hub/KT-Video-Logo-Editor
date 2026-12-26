@@ -397,7 +397,11 @@ private fun EditorWindow(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            logo = chooseFiles(multiple = false, extensions = arrayOf("png", "jpg", "jpeg", "webp", "bmp"))?.firstOrNull()
+                            chooseFiles(multiple = false, extensions = arrayOf("png", "jpg", "jpeg", "webp", "bmp"))
+                                ?.firstOrNull()?.let {
+                                    logo = it
+                                    logoEnabled = true
+                                }
                         },
                         enabled = !isExporting
                     ) { Text(if (logo == null) "Choose logo image" else "Change logo image") }

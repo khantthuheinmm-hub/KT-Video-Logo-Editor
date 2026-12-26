@@ -40,10 +40,10 @@ internal object FfmpegFilterGraph {
                 val maxWidth = (frameSize.first * size).roundToInt().coerceAtLeast(2)
                 val maxHeight = (frameSize.second * 0.30f).roundToInt().coerceAtLeast(2)
                 filters.add(
-                    "[$logoIndex:v]scale=w='min(iw,$maxWidth)':h='min(ih,$maxHeight)':" +
-                        "force_original_aspect_ratio=decrease:flags=lanczos[logo]"
+                    "[$logoIndex:v]format=rgba,scale=w='max(1,min($maxWidth,$maxHeight*iw/ih))':" +
+                        "h=-1:flags=lanczos,format=rgba[logo]"
                 )
-                filters.add("[base][logo]overlay=${logoCoordinates(options.logoPosition)}[logoout]")
+                filters.add("[base][logo]overlay=${logoCoordinates(options.logoPosition)}:eof_action=repeat:repeatlast=1[logoout]")
             } else {
                 filters.add(
                     "[$logoIndex:v][base]scale2ref=w='min(iw,main_w*$size)':" +
