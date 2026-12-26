@@ -1,0 +1,68 @@
+name: Windows desktop build
+
+on:
+  push:
+    branches: [main, 'fix/**', 'khantthuheinmm-hub-windows-video-editor-port']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        shell: pwsh
+        env:
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_OBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $format = if ($env:SOURCE_OBJECT.Length -eq 64) { 'sha256' } else { 'sha1' }
+          $ref = if ($env:GITHUB_HEAD_REF) { "refs/heads/$env:GITHUB_HEAD_REF" } else { $env:GITHUB_REF }
+          git init "--object-format=$format" .
+          if ($LASTEXITCODE -ne 0) { throw 'Git initialization failed.' }
+          git remote add origin "$env:GITHUB_SERVER_URL/$env:SOURCE_REPOSITORY.git"
+          if ($LASTEXITCODE -ne 0) { throw 'Adding the source repository failed.' }
+          git fetch --no-tags --depth=1 origin $ref
+          if ($LASTEXITCODE -ne 0) { throw 'Fetching the source branch failed.' }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Checking out the source branch failed.' }
+          if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_OBJECT) { throw 'The source branch changed before checkout.' }
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install WiX Toolset
+        run: choco install wixtoolset --yes --no-progress
+
+      - name: Add WiX to PATH
+        shell: pwsh
+        run: |
+          $wix = Get-ChildItem "C:\Program Files (x86)\WiX Toolset v3*" -Directory |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+          if (-not $wix) { throw "WiX Toolset v3 was not installed." }
+          "$($wix.FullName)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Run unit tests
+        run: .\gradlew.bat --no-daemon :desktopApp:test
+
+      - name: Build Windows installer
+        run: .\gradlew.bat --no-daemon :desktopApp:packageExe
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: KT-Video-Logo-Editor-Windows
+          path: desktopApp/build/compose/binaries/main/exe/*.exe
+          if-no-files-found: error
+          retention-days: 14
